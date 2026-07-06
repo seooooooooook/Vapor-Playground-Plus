@@ -4,108 +4,402 @@ import {
   getDefaultProps,
 } from "../../shared/componentDefinitions";
 import { createNodeId } from "../../shared/id";
-import type { CanvasNode, PropValue } from "../../shared/types";
+import type {
+  CanvasDocument,
+  CanvasNode,
+  CanvasNodeId,
+  PropValue,
+} from "../../shared/types";
+
+const emptyDocument: CanvasDocument = {
+  rootIds: [],
+  nodesById: {},
+};
+
+type ReorderParentId = CanvasNodeId | "root";
 
 type CanvasState = {
-  nodes: CanvasNode[];
-  selectedNodeId: string | null;
-  addNode: (definitionId: string) => void;
-  selectNode: (nodeId: string | null) => void;
-  updateNodeProp: (nodeId: string, propName: string, value: PropValue) => void;
-  updateNodeChildren: (nodeId: string, children: string) => void;
-  duplicateNode: (nodeId: string) => void;
-  reorderNodes: (activeNodeId: string, overNodeId: string) => void;
-  removeNode: (nodeId: string) => void;
+  document: CanvasDocument;
+  selectedNodeId: CanvasNodeId | null;
+  addNode: (definitionId: string, parentId?: CanvasNodeId | null) => void;
+  selectNode: (nodeId: CanvasNodeId | null) => void;
+  updateNodeProp: (
+    nodeId: CanvasNodeId,
+    propName: string,
+    value: PropValue,
+  ) => void;
+  updateNodeTextContent: (nodeId: CanvasNodeId, textContent: string) => void;
+  duplicateNode: (nodeId: CanvasNodeId) => void;
+  reorderNodes: (
+    parentId: ReorderParentId,
+    activeNodeId: CanvasNodeId,
+    overNodeId: CanvasNodeId,
+  ) => void;
+  moveNode: (
+    nodeId: CanvasNodeId,
+    targetParentId: ReorderParentId,
+    overNodeId?: CanvasNodeId | null,
+  ) => void;
+  removeNode: (nodeId: CanvasNodeId) => void;
   clearCanvas: () => void;
 };
 
-export const useCanvasStore = create<CanvasState>((set) => ({
-  nodes: [],
-  selectedNodeId: null,
-  addNode: (definitionId) =>
-    set((state) => {
-      const definition = getComponentDefinition(definitionId);
+function createCanvasNode(definitionId: string): CanvasNode | null {
+  const definition = getComponentDefinition(definitionId);
 
-      if (!definition) {
+  if (!definition) {
+    return null;
+  }
+
+  return {
+    id: createNodeId(definitionId),
+    definitionId,
+    props: getDefaultProps(definition),
+    childIds: [],
+    textContent: definition.defaultChildren,
+  };
+}
+
+function canAcceptNodeChildren(node: CanvasNode | undefined) {
+  const definition = node ? getComponentDefinition(node.definitionId) : undefined;
+  return definition?.childMode === "nodes";
+}
+
+function findParentId(document: CanvasDocument, nodeId: CanvasNodeId) {
+  if (document.rootIds.includes(nodeId)) {
+    return "root";
+  }
+
+  return (
+    Object.values(document.nodesById).find((node) =>
+      node.childIds.includes(nodeId),
+    )?.id ?? null
+  );
+}
+
+function getSiblingIds(document: CanvasDocument, parentId: ReorderParentId) {
+  return parentId === "root"
+    ? document.rootIds
+    : (document.nodesById[parentId]?.childIds ?? []);
+}
+
+function setSiblingIds(
+  document: CanvasDocument,
+  parentId: ReorderParentId,
+  siblingIds: CanvasNodeId[],
+) {
+  if (parentId === "root") {
+    return {
+      ...document,
+      rootIds: siblingIds,
+    };
+  }
+
+  const parentNode = document.nodesById[parentId];
+
+  if (!parentNode) {
+    return document;
+  }
+
+  return {
+    ...document,
+    nodesById: {
+      ...document.nodesById,
+      [parentId]: {
+        ...parentNode,
+        childIds: siblingIds,
+      },
+    },
+  };
+}
+
+function collectSubtreeIds(
+  document: CanvasDocument,
+  nodeId: CanvasNodeId,
+): CanvasNodeId[] {
+  const node = document.nodesById[nodeId];
+
+  if (!node) {
+    return [];
+  }
+
+  return [
+    nodeId,
+    ...node.childIds.flatMap((childId) => collectSubtreeIds(document, childId)),
+  ];
+}
+
+function canMoveToParent(
+  document: CanvasDocument,
+  nodeId: CanvasNodeId,
+  targetParentId: ReorderParentId,
+) {
+  if (targetParentId === "root") {
+    return true;
+  }
+
+  const targetParent = document.nodesById[targetParentId];
+
+  if (!canAcceptNodeChildren(targetParent)) {
+    return false;
+  }
+
+  return !collectSubtreeIds(document, nodeId).includes(targetParentId);
+}
+
+function cloneSubtree(
+  document: CanvasDocument,
+  nodeId: CanvasNodeId,
+  nodesById: Record<CanvasNodeId, CanvasNode>,
+): CanvasNodeId | null {
+  const node = document.nodesById[nodeId];
+
+  if (!node) {
+    return null;
+  }
+
+  const duplicateId = createNodeId(node.definitionId);
+  const childIds = node.childIds
+    .map((childId) => cloneSubtree(document, childId, nodesById))
+    .filter((childId): childId is CanvasNodeId => Boolean(childId));
+
+  nodesById[duplicateId] = {
+    ...node,
+    id: duplicateId,
+    props: { ...node.props },
+    childIds,
+  };
+
+  return duplicateId;
+}
+
+function getSelectionAfterDelete(
+  document: CanvasDocument,
+  deletedIds: CanvasNodeId[],
+  selectedNodeId: CanvasNodeId | null,
+) {
+  if (!selectedNodeId || !deletedIds.includes(selectedNodeId)) {
+    return selectedNodeId;
+  }
+
+  return document.rootIds[0] ?? Object.keys(document.nodesById)[0] ?? null;
+}
+
+export const useCanvasStore = create<CanvasState>((set) => ({
+  document: emptyDocument,
+  selectedNodeId: null,
+  addNode: (definitionId, parentId) =>
+    set((state) => {
+      const node = createCanvasNode(definitionId);
+
+      if (!node) {
         return state;
       }
 
-      const node: CanvasNode = {
-        id: createNodeId(definitionId),
-        definitionId,
-        props: getDefaultProps(definition),
-        children: definition.defaultChildren,
-      };
+      if (parentId) {
+        const parentNode = state.document.nodesById[parentId];
+
+        if (!canAcceptNodeChildren(parentNode)) {
+          return state;
+        }
+
+        return {
+          document: {
+            ...state.document,
+            nodesById: {
+              ...state.document.nodesById,
+              [node.id]: node,
+              [parentId]: {
+                ...parentNode,
+                childIds: [...parentNode.childIds, node.id],
+              },
+            },
+          },
+          selectedNodeId: node.id,
+        };
+      }
 
       return {
-        nodes: [...state.nodes, node],
+        document: {
+          rootIds: [...state.document.rootIds, node.id],
+          nodesById: {
+            ...state.document.nodesById,
+            [node.id]: node,
+          },
+        },
         selectedNodeId: node.id,
       };
     }),
   selectNode: (nodeId) => set({ selectedNodeId: nodeId }),
   updateNodeProp: (nodeId, propName, value) =>
-    set((state) => ({
-      nodes: state.nodes.map((node) =>
-        node.id === nodeId
-          ? { ...node, props: { ...node.props, [propName]: value } }
-          : node,
-      ),
-    })),
-  updateNodeChildren: (nodeId, children) =>
-    set((state) => ({
-      nodes: state.nodes.map((node) =>
-        node.id === nodeId ? { ...node, children } : node,
-      ),
-    })),
+    set((state) => {
+      const node = state.document.nodesById[nodeId];
+
+      if (!node) {
+        return state;
+      }
+
+      return {
+        document: {
+          ...state.document,
+          nodesById: {
+            ...state.document.nodesById,
+            [nodeId]: {
+              ...node,
+              props: { ...node.props, [propName]: value },
+            },
+          },
+        },
+      };
+    }),
+  updateNodeTextContent: (nodeId, textContent) =>
+    set((state) => {
+      const node = state.document.nodesById[nodeId];
+
+      if (!node) {
+        return state;
+      }
+
+      return {
+        document: {
+          ...state.document,
+          nodesById: {
+            ...state.document.nodesById,
+            [nodeId]: { ...node, textContent },
+          },
+        },
+      };
+    }),
   duplicateNode: (nodeId) =>
     set((state) => {
-      const currentIndex = state.nodes.findIndex((node) => node.id === nodeId);
+      const parentId = findParentId(state.document, nodeId);
+
+      if (!parentId) {
+        return state;
+      }
+
+      const siblingIds = getSiblingIds(state.document, parentId);
+      const currentIndex = siblingIds.indexOf(nodeId);
 
       if (currentIndex < 0) {
         return state;
       }
 
-      const node = state.nodes[currentIndex];
-      const duplicate: CanvasNode = {
-        ...node,
-        id: createNodeId(node.definitionId),
-        props: { ...node.props },
-      };
-      const nodes = [...state.nodes];
-      nodes.splice(currentIndex + 1, 0, duplicate);
+      const nodesById = { ...state.document.nodesById };
+      const duplicateId = cloneSubtree(state.document, nodeId, nodesById);
+
+      if (!duplicateId) {
+        return state;
+      }
+
+      const nextSiblingIds = [...siblingIds];
+      nextSiblingIds.splice(currentIndex + 1, 0, duplicateId);
 
       return {
-        nodes,
-        selectedNodeId: duplicate.id,
+        document: setSiblingIds(
+          { ...state.document, nodesById },
+          parentId,
+          nextSiblingIds,
+        ),
+        selectedNodeId: duplicateId,
       };
     }),
-  reorderNodes: (activeNodeId, overNodeId) =>
+  reorderNodes: (parentId, activeNodeId, overNodeId) =>
     set((state) => {
-      const activeIndex = state.nodes.findIndex((node) => node.id === activeNodeId);
-      const overIndex = state.nodes.findIndex((node) => node.id === overNodeId);
+      const siblingIds = getSiblingIds(state.document, parentId);
+      const activeIndex = siblingIds.indexOf(activeNodeId);
+      const overIndex = siblingIds.indexOf(overNodeId);
+
+      if (activeIndex < 0 || overIndex < 0 || activeIndex === overIndex) {
+        return state;
+      }
+
+      const nextSiblingIds = [...siblingIds];
+      const [nodeId] = nextSiblingIds.splice(activeIndex, 1);
+      nextSiblingIds.splice(overIndex, 0, nodeId);
+
+      return {
+        document: setSiblingIds(state.document, parentId, nextSiblingIds),
+      };
+    }),
+  moveNode: (nodeId, targetParentId, overNodeId) =>
+    set((state) => {
+      const sourceParentId = findParentId(state.document, nodeId);
 
       if (
-        activeIndex < 0 ||
-        overIndex < 0 ||
-        activeIndex === overIndex
+        !sourceParentId ||
+        !state.document.nodesById[nodeId] ||
+        !canMoveToParent(state.document, nodeId, targetParentId)
       ) {
         return state;
       }
 
-      const nodes = [...state.nodes];
-      const [node] = nodes.splice(activeIndex, 1);
-      nodes.splice(overIndex, 0, node);
+      const sourceSiblingIds = getSiblingIds(
+        state.document,
+        sourceParentId,
+      ).filter((candidateId) => candidateId !== nodeId);
+      const documentWithoutSource = setSiblingIds(
+        state.document,
+        sourceParentId,
+        sourceSiblingIds,
+      );
+      const targetSiblingIds = getSiblingIds(
+        documentWithoutSource,
+        targetParentId,
+      ).filter((candidateId) => candidateId !== nodeId);
+      const overIndex =
+        overNodeId && overNodeId !== nodeId
+          ? targetSiblingIds.indexOf(overNodeId)
+          : -1;
+      const insertIndex = overIndex >= 0 ? overIndex : targetSiblingIds.length;
+      const nextTargetSiblingIds = [...targetSiblingIds];
 
-      return { nodes };
+      nextTargetSiblingIds.splice(insertIndex, 0, nodeId);
+
+      return {
+        document: setSiblingIds(
+          documentWithoutSource,
+          targetParentId,
+          nextTargetSiblingIds,
+        ),
+        selectedNodeId: nodeId,
+      };
     }),
   removeNode: (nodeId) =>
     set((state) => {
-      const nodes = state.nodes.filter((node) => node.id !== nodeId);
+      const parentId = findParentId(state.document, nodeId);
+
+      if (!parentId) {
+        return state;
+      }
+
+      const deletedIds = collectSubtreeIds(state.document, nodeId);
+      const deletedIdSet = new Set(deletedIds);
+      const nodesById = Object.fromEntries(
+        Object.entries(state.document.nodesById).filter(
+          ([candidateId]) => !deletedIdSet.has(candidateId),
+        ),
+      );
+      const siblingIds = getSiblingIds(state.document, parentId).filter(
+        (candidateId) => candidateId !== nodeId,
+      );
+      const document = setSiblingIds(
+        {
+          ...state.document,
+          nodesById,
+        },
+        parentId,
+        siblingIds,
+      );
+
       return {
-        nodes,
-        selectedNodeId:
-          state.selectedNodeId === nodeId ? (nodes[0]?.id ?? null) : state.selectedNodeId,
+        document,
+        selectedNodeId: getSelectionAfterDelete(
+          document,
+          deletedIds,
+          state.selectedNodeId,
+        ),
       };
     }),
-  clearCanvas: () => set({ nodes: [], selectedNodeId: null }),
+  clearCanvas: () => set({ document: emptyDocument, selectedNodeId: null }),
 }));
