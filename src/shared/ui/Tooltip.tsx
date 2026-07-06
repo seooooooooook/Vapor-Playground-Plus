@@ -2,6 +2,7 @@ import {
   cloneElement,
   createContext,
   isValidElement,
+  type HTMLAttributes,
   type ReactElement,
   type ReactNode,
   useContext,
@@ -48,12 +49,7 @@ function mergeHandler<T extends ((event: any) => void) | undefined>(
 }
 
 type TriggerProps = {
-  render: ReactElement<{
-    onMouseEnter?: React.MouseEventHandler<HTMLElement>;
-    onMouseLeave?: React.MouseEventHandler<HTMLElement>;
-    onFocus?: React.FocusEventHandler<HTMLElement>;
-    onBlur?: React.FocusEventHandler<HTMLElement>;
-  }>;
+  render: ReactElement<HTMLAttributes<HTMLElement>>;
 };
 
 function Trigger({ render }: TriggerProps) {
@@ -68,7 +64,7 @@ function Trigger({ render }: TriggerProps) {
   const existingOnFocus = render.props.onFocus;
   const existingOnBlur = render.props.onBlur;
 
-  return cloneElement(render, {
+  return cloneElement<HTMLAttributes<HTMLElement>>(render, {
     "aria-describedby": isOpen ? tooltipId : undefined,
     onMouseEnter: mergeHandler(existingOnMouseEnter, () => {
       open();
