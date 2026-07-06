@@ -8,6 +8,7 @@ import {
   useId,
   useMemo,
   useState,
+  type HTMLAttributes,
 } from "react";
 
 type TooltipContextValue = {
@@ -58,10 +59,11 @@ function Trigger({ render }: TriggerProps) {
     return null;
   }
 
-  const existingOnMouseEnter = render.props.onMouseEnter;
-  const existingOnMouseLeave = render.props.onMouseLeave;
-  const existingOnFocus = render.props.onFocus;
-  const existingOnBlur = render.props.onBlur;
+  const renderProps = render.props as HTMLAttributes<HTMLElement>;
+  const existingOnMouseEnter = renderProps.onMouseEnter;
+  const existingOnMouseLeave = renderProps.onMouseLeave;
+  const existingOnFocus = renderProps.onFocus;
+  const existingOnBlur = renderProps.onBlur;
 
   return cloneElement(render, {
     "aria-describedby": isOpen ? tooltipId : undefined,
