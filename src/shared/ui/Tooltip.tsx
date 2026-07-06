@@ -8,7 +8,6 @@ import {
   useId,
   useMemo,
   useState,
-  type HTMLAttributes,
 } from "react";
 
 type TooltipContextValue = {
@@ -30,7 +29,7 @@ function useTooltipContext() {
   return context;
 }
 
-function mergeHandler<T extends ((event: unknown) => void) | undefined>(
+function mergeHandler<T extends ((event: any) => void) | undefined>(
   original: T,
   next: T,
 ) {
@@ -42,14 +41,19 @@ function mergeHandler<T extends ((event: unknown) => void) | undefined>(
     return next;
   }
 
-  return ((event: unknown) => {
+  return ((event: any) => {
     original(event as never);
     next(event as never);
   }) as T;
 }
 
 type TriggerProps = {
-  render: ReactElement;
+  render: ReactElement<{
+    onMouseEnter?: React.MouseEventHandler<HTMLElement>;
+    onMouseLeave?: React.MouseEventHandler<HTMLElement>;
+    onFocus?: React.FocusEventHandler<HTMLElement>;
+    onBlur?: React.FocusEventHandler<HTMLElement>;
+  }>;
 };
 
 function Trigger({ render }: TriggerProps) {
@@ -59,18 +63,25 @@ function Trigger({ render }: TriggerProps) {
     return null;
   }
 
-  const renderProps = render.props as HTMLAttributes<HTMLElement>;
-  const existingOnMouseEnter = renderProps.onMouseEnter;
-  const existingOnMouseLeave = renderProps.onMouseLeave;
-  const existingOnFocus = renderProps.onFocus;
-  const existingOnBlur = renderProps.onBlur;
+  const existingOnMouseEnter = render.props.onMouseEnter;
+  const existingOnMouseLeave = render.props.onMouseLeave;
+  const existingOnFocus = render.props.onFocus;
+  const existingOnBlur = render.props.onBlur;
 
   return cloneElement(render, {
     "aria-describedby": isOpen ? tooltipId : undefined,
-    onMouseEnter: mergeHandler(existingOnMouseEnter, () => open()),
-    onMouseLeave: mergeHandler(existingOnMouseLeave, () => close()),
-    onFocus: mergeHandler(existingOnFocus, () => open()),
-    onBlur: mergeHandler(existingOnBlur, () => close()),
+    onMouseEnter: mergeHandler(existingOnMouseEnter, () => {
+      open();
+    }),
+    onMouseLeave: mergeHandler(existingOnMouseLeave, () => {
+      close();
+    }),
+    onFocus: mergeHandler(existingOnFocus, () => {
+      open();
+    }),
+    onBlur: mergeHandler(existingOnBlur, () => {
+      close();
+    }),
   });
 }
 
